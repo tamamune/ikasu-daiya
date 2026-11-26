@@ -1,0 +1,9 @@
+{
+  "appId": "com.hakodate.tram.live",
+  "appName": "函館市電 運行情報",
+  "webDir": "dist",
+  "bundledWebRuntime": false,
+  "server": {
+    "androidScheme": "https"
+  }
+}
