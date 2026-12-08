@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { GtfsRtVehiclePosition, Station } from '../types/gtfs';
+import { GtfsRtVehiclePosition, Station, VehicleStopStatus } from '../types/gtfs';
 import { HAKODATE_STATIONS } from '../data/hakodateStations';
 import { Accessibility, TramFront, ArrowUp, ArrowDown, X } from 'lucide-react';
 
@@ -23,14 +23,43 @@ export const RouteMapVisualizer: React.FC<RouteMapVisualizerProps> = ({
   const commonStations = HAKODATE_STATIONS.slice(0, 20); // DY01 - DY20 (湯の川〜十字街)
   const route2Stations = HAKODATE_STATIONS.slice(20, 23); // Y24 - Y26 (宝来町〜谷地頭)
   const route5Stations = HAKODATE_STATIONS.slice(23, 26); // D21 - D23 (末広町〜函館どつく前)
+  const jujigaiStation = commonStations[commonStations.length - 1]; // DY20 十字街
 
-  // 停留場ごとに現在いる車両をマッピング
-  const getVehiclesAtStation = (stopId: string) => {
+  // 方向フィルター適用ヘルパー
+  const matchesDirectionFilter = (v: GtfsRtVehiclePosition) => {
+    if (filterDirection === 'up' && v.trip.directionId !== 0) return false;
+    if (filterDirection === 'down' && v.trip.directionId !== 1) return false;
+    return true;
+  };
+
+  // 有効な駅間ペア（fromStopId と toStopId が異なり、両方存在する）を持つか判定
+  const hasValidTransitSegment = (v: GtfsRtVehiclePosition) => {
+    return (
+      v.currentStatus !== VehicleStopStatus.STOPPED_AT &&
+      Boolean(v.fromStopId) &&
+      Boolean(v.toStopId) &&
+      v.fromStopId !== v.toStopId
+    );
+  };
+
+  // 停留場に停車中の車両を取得（有効な駅間ペアを持たないフォールバック車両も駅行に表示）
+  const getStoppedVehiclesAtStation = (stopId: string) => {
     return vehicles.filter(v => {
-      if (v.stopId !== stopId) return false;
-      if (filterDirection === 'up' && v.trip.directionId !== 0) return false;
-      if (filterDirection === 'down' && v.trip.directionId !== 1) return false;
-      return true;
+      if (!matchesDirectionFilter(v)) return false;
+      if (hasValidTransitSegment(v)) return false;
+      return v.stopId === stopId;
+    });
+  };
+
+  // 駅と駅の間を走行中の車両を取得
+  const getTransitVehiclesBetween = (upperStopId: string, lowerStopId: string) => {
+    return vehicles.filter(v => {
+      if (!matchesDirectionFilter(v)) return false;
+      if (!hasValidTransitSegment(v)) return false;
+      return (
+        (v.fromStopId === upperStopId && v.toStopId === lowerStopId) ||
+        (v.fromStopId === lowerStopId && v.toStopId === upperStopId)
+      );
     });
   };
 
@@ -44,6 +73,10 @@ export const RouteMapVisualizer: React.FC<RouteMapVisualizerProps> = ({
         destName: '湯の川 行',
         badgeBg: 'bg-blue-600',
         badgeBorder: 'border-blue-400',
+        transitBg: 'bg-blue-50/95',
+        transitBorder: 'border-blue-300',
+        transitText: 'text-blue-900',
+        transitDot: 'bg-blue-600',
         directionLabel: '上り (湯の川方面)'
       };
     } else {
@@ -55,41 +88,61 @@ export const RouteMapVisualizer: React.FC<RouteMapVisualizerProps> = ({
         destName: isRoute2 ? '谷地頭 行' : 'どつく 行',
         badgeBg: isRoute2 ? 'bg-red-500' : 'bg-emerald-600',
         badgeBorder: isRoute2 ? 'border-red-300' : 'border-emerald-300',
+        transitBg: isRoute2 ? 'bg-red-50/95' : 'bg-emerald-50/95',
+        transitBorder: isRoute2 ? 'border-red-300' : 'border-emerald-300',
+        transitText: isRoute2 ? 'text-red-900' : 'text-emerald-900',
+        transitDot: isRoute2 ? 'bg-red-500' : 'bg-emerald-600',
         directionLabel: isRoute2 ? '下り (谷地頭方面)' : '下り (函館どつく前方面)'
       };
     }
   };
 
+  // 駅名取得ヘルパー
+  const getStationName = (stopId?: string) => {
+    if (!stopId) return '';
+    return HAKODATE_STATIONS.find(s => s.id === stopId)?.name || stopId;
+  };
+
+  // 駅行（停車中車両を表示）
   const renderStationRow = (st: Station) => {
     const isCurrent = st.id === currentStation.id;
-    const vAtStop = getVehiclesAtStation(st.id);
+    const vAtStop = getStoppedVehiclesAtStation(st.id);
+    const hasStoppedVehicle = vAtStop.length > 0;
 
     return (
       <div
         key={st.id}
         onClick={() => onSelectStation(st)}
-        className={`relative flex items-center py-2 px-2.5 rounded-xl cursor-pointer transition-colors ${
+        className={`relative flex items-center py-1.5 px-2.5 rounded-xl cursor-pointer transition-colors ${
           isCurrent ? 'bg-blue-100/90 font-bold ring-1 ring-blue-300' : 'hover:bg-slate-100/80'
         }`}
       >
         {/* 駅ラインの接続線 */}
-        <div className="w-5 flex items-center justify-center relative flex-shrink-0">
-          <div className="w-1 h-full bg-slate-300 absolute top-0 bottom-0"></div>
-          <div className={`w-3.5 h-3.5 rounded-full z-10 border-2 border-white shadow-sm transition-transform ${
-            isCurrent ? 'bg-blue-600 scale-125 ring-2 ring-blue-300' : 'bg-slate-400'
-          }`}></div>
+        <div className="w-5 flex items-center justify-center relative flex-shrink-0 self-stretch">
+          <div className="w-1 bg-slate-300 absolute top-0 bottom-0"></div>
+          <div
+            className={`w-3.5 h-3.5 rounded-full z-10 border-2 border-white shadow-sm transition-transform ${
+              isCurrent
+                ? 'bg-blue-600 scale-125 ring-2 ring-blue-300'
+                : hasStoppedVehicle
+                ? 'bg-amber-500 scale-110 ring-2 ring-amber-200'
+                : 'bg-slate-400'
+            }`}
+          ></div>
         </div>
 
         {/* 駅名 & ナンバリング */}
-        <div className="ml-2 flex-1 flex items-center justify-between min-w-0">
+        <div className="ml-2 flex-1 flex items-center justify-between min-w-0 gap-1">
           <div className="flex items-center gap-1.5 min-w-0 pr-1">
-            <span className={`text-[10px] px-1.5 py-0.5 rounded font-mono font-bold text-white flex-shrink-0 ${
-              st.code.startsWith('Y')
-                ? 'bg-red-500'
-                : st.code.startsWith('D2')
-                ? 'bg-emerald-600'
-                : 'bg-blue-600'
-            }`}>
+            <span
+              className={`text-[10px] px-1.5 py-0.5 rounded font-mono font-bold text-white flex-shrink-0 ${
+                st.code.startsWith('Y')
+                  ? 'bg-red-500'
+                  : st.code.startsWith('D2')
+                  ? 'bg-emerald-600'
+                  : 'bg-blue-600'
+              }`}
+            >
               {st.code}
             </span>
             <span className={`text-xs sm:text-sm truncate ${isCurrent ? 'text-blue-900 font-bold' : 'text-slate-800'}`}>
@@ -102,8 +155,8 @@ export const RouteMapVisualizer: React.FC<RouteMapVisualizerProps> = ({
             )}
           </div>
 
-          {/* 車両アイコン・進行方向バッジ表示 */}
-          {vAtStop.length > 0 && (
+          {/* 停車中車両バッジ */}
+          {hasStoppedVehicle && (
             <div className="flex flex-col items-end gap-1 flex-shrink-0">
               {vAtStop.map(v => {
                 const info = getVehicleDirectionInfo(v);
@@ -116,21 +169,17 @@ export const RouteMapVisualizer: React.FC<RouteMapVisualizerProps> = ({
                       setSelectedVehicle(v);
                     }}
                     className={`flex items-center gap-1 text-[10px] font-bold text-white px-2 py-0.5 rounded-full shadow-md border ${info.badgeBg} ${info.badgeBorder} active:scale-95 transition-all`}
-                    title={`${info.directionLabel} ${v.trip.routeId}系統 ${v.vehicle.label}`}
+                    title={`${info.directionLabel} ${v.trip.routeId}系統 ${v.vehicle.label} (停車中)`}
                   >
-                    {/* 進行方向の矢印マーク */}
-                    <span className="flex items-center justify-center bg-black/25 rounded-full w-4 h-4 text-[9px]">
-                      {info.isUp ? <ArrowUp size={11} strokeWidth={3} /> : <ArrowDown size={11} strokeWidth={3} />}
+                    <span className="flex items-center justify-center bg-black/25 rounded-full w-3.5 h-3.5 text-[9px]">
+                      {info.isUp ? <ArrowUp size={10} strokeWidth={3} /> : <ArrowDown size={10} strokeWidth={3} />}
                     </span>
-
-                    {/* 行き先名 */}
+                    <span className="bg-white text-slate-900 px-1 rounded text-[9px] font-black leading-tight">
+                      停車
+                    </span>
                     <span className="font-black tracking-tight">{info.destName}</span>
-
-                    <span className="text-white/80">|</span>
-
-                    {/* 車番 */}
+                    <span className="text-white/75">|</span>
                     <span>{v.trip.routeId}系 {v.vehicle.label}</span>
-
                     {v.vehicle.isLowFloor && <Accessibility size={10} className="text-amber-300" />}
                   </button>
                 );
@@ -142,10 +191,84 @@ export const RouteMapVisualizer: React.FC<RouteMapVisualizerProps> = ({
     );
   };
 
+  // 駅間スロット（走行中 / まもなく到着車両を表示）
+  const renderBetweenStations = (upperStation: Station, lowerStation: Station, keyPrefix: string) => {
+    const vInTransit = getTransitVehiclesBetween(upperStation.id, lowerStation.id);
+
+    // 車両がいない駅間は極小の高さで線路のみ接続して間延びを防ぐ
+    if (vInTransit.length === 0) {
+      return (
+        <div key={`${keyPrefix}_${upperStation.id}_${lowerStation.id}`} className="flex items-center px-2.5 h-2">
+          <div className="w-5 flex justify-center self-stretch relative flex-shrink-0">
+            <div className="w-1 bg-slate-300 h-full"></div>
+          </div>
+          <div className="ml-2 flex-1 border-b border-slate-100/80"></div>
+        </div>
+      );
+    }
+
+    return (
+      <div
+        key={`${keyPrefix}_${upperStation.id}_${lowerStation.id}`}
+        className="flex items-stretch px-2.5 py-1 bg-slate-50/70 rounded-lg my-0.5"
+      >
+        {/* 左側の線路ライン＋走行中ドット */}
+        <div className="w-5 flex items-center justify-center relative flex-shrink-0">
+          <div className="w-1 bg-slate-300 absolute top-0 bottom-0"></div>
+          <span className="relative flex h-2.5 w-2.5 z-10">
+            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
+            <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-amber-500 border border-white"></span>
+          </span>
+        </div>
+
+        {/* 駅間走行中カード */}
+        <div className="ml-2 flex-1 flex flex-col gap-1 min-w-0">
+          {vInTransit.map(v => {
+            const info = getVehicleDirectionInfo(v);
+            const isIncoming = v.currentStatus === VehicleStopStatus.INCOMING_AT;
+            const nextStopName = getStationName(v.toStopId);
+
+            return (
+              <button
+                key={v.trip.tripId}
+                onClick={() => setSelectedVehicle(v)}
+                className={`w-full flex items-center justify-between gap-1.5 text-[10px] px-2 py-1 rounded-lg border border-dashed shadow-sm ${info.transitBg} ${info.transitBorder} ${info.transitText} active:scale-[0.99] transition-all text-left`}
+                title={`${info.directionLabel} ${v.trip.routeId}系統 ${v.vehicle.label} (駅間走行中)`}
+              >
+                <div className="flex items-center gap-1 min-w-0">
+                  <span className={`flex items-center justify-center rounded-full w-4 h-4 text-white flex-shrink-0 ${info.transitDot}`}>
+                    {info.isUp ? <ArrowUp size={10} strokeWidth={3} /> : <ArrowDown size={10} strokeWidth={3} />}
+                  </span>
+                  <span
+                    className={`px-1.5 py-0.2 rounded font-black text-[9px] flex-shrink-0 ${
+                      isIncoming
+                        ? 'bg-amber-400 text-slate-950 animate-pulse-subtle'
+                        : 'bg-white/90 text-slate-800 border border-slate-300/80'
+                    }`}
+                  >
+                    {isIncoming ? 'まもなく着' : '走行中'}
+                  </span>
+                  <span className="font-bold truncate">
+                    → 次: {nextStopName}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-1 flex-shrink-0 font-bold">
+                  <span>{v.trip.routeId}系 {v.vehicle.label}</span>
+                  {v.vehicle.isLowFloor && <Accessibility size={10} className="text-amber-600" />}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div className="bg-white rounded-2xl p-3.5 shadow-sm border border-slate-200/80 space-y-3">
       {/* 画面ヘッダー */}
-      <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+      <div className="flex items-center justify-between border-b border-slate-100 pb-2.5 gap-2">
         <div>
           <h3 className="font-bold text-slate-800 text-sm flex items-center gap-1.5">
             <TramFront size={16} className="text-blue-600" />
@@ -157,12 +280,14 @@ export const RouteMapVisualizer: React.FC<RouteMapVisualizerProps> = ({
         </div>
 
         {/* 凡例バッジ */}
-        <div className="flex items-center gap-1 text-[10px]">
-          <span className="bg-blue-50 text-blue-700 px-2 py-0.5 rounded-full border border-blue-200 flex items-center gap-0.5 font-bold">
-            <ArrowUp size={10} strokeWidth={3} /> 湯の川行 (上り)
+        <div className="flex flex-wrap items-center justify-end gap-1 text-[10px]">
+          <span className="bg-blue-600 text-white px-1.5 py-0.5 rounded-full flex items-center gap-1 font-bold">
+            <span className="bg-white text-slate-900 px-1 rounded text-[8px] font-black">停車</span>
+            <span>駅停車中</span>
           </span>
-          <span className="bg-slate-100 text-slate-700 px-2 py-0.5 rounded-full border border-slate-200 flex items-center gap-0.5 font-bold">
-            <ArrowDown size={10} strokeWidth={3} /> 谷地頭/どつく行 (下り)
+          <span className="bg-slate-50 text-slate-700 px-1.5 py-0.5 rounded-lg border border-dashed border-slate-300 flex items-center gap-1 font-bold">
+            <span className="w-1.5 h-1.5 rounded-full bg-amber-500 inline-block"></span>
+            <span>駅間走行中</span>
           </span>
         </div>
       </div>
@@ -205,8 +330,14 @@ export const RouteMapVisualizer: React.FC<RouteMapVisualizerProps> = ({
             <span>共通区間 (DY01 湯の川 〜 DY20 十字街)</span>
             <span className="text-[10px] text-blue-600 font-normal">2系統・5系統</span>
           </div>
-          <div className="divide-y divide-slate-100/60">
-            {commonStations.map(renderStationRow)}
+          <div>
+            {commonStations.map((st, idx) => (
+              <React.Fragment key={st.id}>
+                {renderStationRow(st)}
+                {idx < commonStations.length - 1 &&
+                  renderBetweenStations(st, commonStations[idx + 1], 'common')}
+              </React.Fragment>
+            ))}
           </div>
         </div>
 
@@ -221,8 +352,15 @@ export const RouteMapVisualizer: React.FC<RouteMapVisualizerProps> = ({
               </span>
               <span className="text-[10px] text-red-500">▼ 終点: 谷地頭</span>
             </div>
-            <div className="divide-y divide-red-100/60">
-              {route2Stations.map(renderStationRow)}
+            <div>
+              {renderBetweenStations(jujigaiStation, route2Stations[0], 'branch2_head')}
+              {route2Stations.map((st, idx) => (
+                <React.Fragment key={st.id}>
+                  {renderStationRow(st)}
+                  {idx < route2Stations.length - 1 &&
+                    renderBetweenStations(st, route2Stations[idx + 1], 'branch2')}
+                </React.Fragment>
+              ))}
             </div>
           </div>
 
@@ -235,8 +373,15 @@ export const RouteMapVisualizer: React.FC<RouteMapVisualizerProps> = ({
               </span>
               <span className="text-[10px] text-emerald-600">▼ 終点: どつく前</span>
             </div>
-            <div className="divide-y divide-emerald-100/60">
-              {route5Stations.map(renderStationRow)}
+            <div>
+              {renderBetweenStations(jujigaiStation, route5Stations[0], 'branch5_head')}
+              {route5Stations.map((st, idx) => (
+                <React.Fragment key={st.id}>
+                  {renderStationRow(st)}
+                  {idx < route5Stations.length - 1 &&
+                    renderBetweenStations(st, route5Stations[idx + 1], 'branch5')}
+                </React.Fragment>
+              ))}
             </div>
           </div>
         </div>
@@ -291,14 +436,28 @@ export const RouteMapVisualizer: React.FC<RouteMapVisualizerProps> = ({
               <div className="flex items-center justify-between bg-slate-50 p-2.5 rounded-xl">
                 <span className="text-slate-500">現在位置</span>
                 <span className="font-bold text-slate-800">
-                  {HAKODATE_STATIONS.find(s => s.id === selectedVehicle.stopId)?.name || '走行中'}
+                  {selectedVehicle.currentStatus === VehicleStopStatus.STOPPED_AT
+                    ? `${getStationName(selectedVehicle.stopId)} 停車中`
+                    : selectedVehicle.fromStopId && selectedVehicle.toStopId
+                    ? `${getStationName(selectedVehicle.fromStopId)} → ${getStationName(selectedVehicle.toStopId)} 間を走行中`
+                    : `${getStationName(selectedVehicle.stopId)} 付近`}
                 </span>
               </div>
 
               <div className="flex items-center justify-between bg-slate-50 p-2.5 rounded-xl">
                 <span className="text-slate-500">走行ステータス</span>
-                <span className="font-bold text-emerald-600">
-                  {selectedVehicle.currentStatus === 1 ? '停留場 停車中' : '次駅へ向けて走行中'}
+                <span className={`font-bold ${
+                  selectedVehicle.currentStatus === VehicleStopStatus.STOPPED_AT
+                    ? 'text-blue-600'
+                    : selectedVehicle.currentStatus === VehicleStopStatus.INCOMING_AT
+                    ? 'text-amber-600'
+                    : 'text-emerald-600'
+                }`}>
+                  {selectedVehicle.currentStatus === VehicleStopStatus.STOPPED_AT
+                    ? '停留場 停車中'
+                    : selectedVehicle.currentStatus === VehicleStopStatus.INCOMING_AT
+                    ? 'まもなく次駅に到着'
+                    : '次駅へ向けて走行中'}
                 </span>
               </div>
             </div>

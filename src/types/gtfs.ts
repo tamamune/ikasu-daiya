@@ -62,6 +62,9 @@ export interface GtfsRtVehiclePosition {
   currentStatus: VehicleStopStatus;
   timestamp: number;
   stopId: string;
+  fromStopId?: string; // 直前の出発駅（停車中の場合は現在の停車駅）
+  toStopId?: string; // 次に向かう駅（走行中の場合の到着予定駅）
+  segmentProgress?: number; // 駅間の進行度合い（0.0〜1.0）
   vehicle: TramVehicleInfo;
 }
 

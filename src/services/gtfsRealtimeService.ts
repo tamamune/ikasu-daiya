@@ -11,171 +11,64 @@ import {
 import { HAKODATE_STATIONS, ROUTE_2_STOPS, ROUTE_5_STOPS } from '../data/hakodateStations';
 
 /**
- * 函館市電の主要な在籍車両データ（モック用）
- */
-export const HAKODATE_FLEET: TramVehicleInfo[] = [
-  { id: '9601', label: '9601号', isLowFloor: true, modelName: '9600形 らっくる号' },
-  { id: '9602', label: '9602号', isLowFloor: true, modelName: '9600形 らっくる号' },
-  { id: '9603', label: '9603号', isLowFloor: true, modelName: '9600形 らっくる号' },
-  { id: '9604', label: '9604号', isLowFloor: true, modelName: '9600形 らっくる号' },
-  { id: '8005', label: '8005号', isLowFloor: false, modelName: '8000形' },
-  { id: '8007', label: '8007号', isLowFloor: false, modelName: '8000形' },
-  { id: '8010', label: '8010号', isLowFloor: false, modelName: '8000形' },
-  { id: '719',  label: '719号',  isLowFloor: false, modelName: '710形' },
-  { id: '723',  label: '723号',  isLowFloor: false, modelName: '710形' },
-  { id: '3002', label: '3002号', isLowFloor: false, modelName: '3000形 マリンブルー' },
-  { id: '39',   label: '39号',   isLowFloor: false, modelName: '箱館ハイカラ號 (季節運行)' }
-];
-
-// 運行中車両の内部シミュレーション状態
-interface SimulatedVehicle {
-  tripId: string;
-  routeId: TramRouteId;
-  directionId: 0 | 1; // 0: 湯の川方面, 1: 谷地頭/函館どつく前方面
-  stopsList: string[]; // 走行ルートのstop_id配列
-  currentIndex: number; // 現在の駅インデックス
-  progress: number; // 0.0〜1.0 (駅停車中〜次駅へ走行中)
-  vehicle: TramVehicleInfo;
-  delaySeconds: number; // 遅延秒数
-}
-
-/**
- * GTFS-RT シミュレーター & サービス管理クラス
+ * GTFS-RT 本番リアルタイムデータ取得・管理サービス
  */
 class GtfsRealtimeService {
-  private vehicles: SimulatedVehicle[] = [];
-  private isSimulationRunning: boolean = false;
-  private timerId: any = null;
+  private isPollingRunning: boolean = false;
+  private timerId: ReturnType<typeof setInterval> | null = null;
   private subscribers: Array<(feed: GtfsRtFeedMessage) => void> = [];
 
-  // API連携設定
+  // ODPT API連携設定
   public apiConfig = {
-    useMock: true,
-    odptApiKey: '',
+    odptApiKey: 'z8la5qvqfl296yyed7zcvltd17uvrdasyutk9jg4hi3n32eqvzcu2xriowv8ip8m',
     isLiveConnected: false,
     lastLiveFetchError: ''
   };
 
   private latestRealFeed: GtfsRtFeedMessage | null = null;
 
-  constructor() {
-    this.initSimulationVehicles();
-  }
-
   /**
-   * シミュレーション用運行車両の初期配置
+   * リアルタイム自動取得ループを開始（デフォルト30秒ごと）
    */
-  private initSimulationVehicles() {
-    // 2系統（湯の川〜谷地頭）と5系統（湯の川〜函館どつく前）に数台ずつ配置
-    this.vehicles = [
-      // 2系統: 谷地頭行き (directionId: 1)
-      {
-        tripId: 'TRIP_2_DN_01',
-        routeId: '2',
-        directionId: 1,
-        stopsList: [...ROUTE_2_STOPS],
-        currentIndex: 4, // 競馬場前付近
-        progress: 0.3,
-        vehicle: HAKODATE_FLEET[0], // 9601 らっくる号
-        delaySeconds: 60
-      },
-      {
-        tripId: 'TRIP_2_DN_02',
-        routeId: '2',
-        directionId: 1,
-        stopsList: [...ROUTE_2_STOPS],
-        currentIndex: 15, // 松風町付近
-        progress: 0.7,
-        vehicle: HAKODATE_FLEET[4], // 8005
-        delaySeconds: 0
-      },
-      // 2系統: 湯の川行き (directionId: 0)
-      {
-        tripId: 'TRIP_2_UP_01',
-        routeId: '2',
-        directionId: 0,
-        stopsList: [...ROUTE_2_STOPS].reverse(),
-        currentIndex: 3, // 青柳町付近から湯の川へ
-        progress: 0.2,
-        vehicle: HAKODATE_FLEET[1], // 9602 らっくる号
-        delaySeconds: 120
-      },
-      {
-        tripId: 'TRIP_2_UP_02',
-        routeId: '2',
-        directionId: 0,
-        stopsList: [...ROUTE_2_STOPS].reverse(),
-        currentIndex: 12, // 千代台付近
-        progress: 0.8,
-        vehicle: HAKODATE_FLEET[5], // 8007
-        delaySeconds: 0
-      },
+  public startPolling(intervalMs: number = 30000) {
+    if (this.isPollingRunning) return;
+    this.isPollingRunning = true;
 
-      // 5系統: 函館どつく前行き (directionId: 1)
-      {
-        tripId: 'TRIP_5_DN_01',
-        routeId: '5',
-        directionId: 1,
-        stopsList: [...ROUTE_5_STOPS],
-        currentIndex: 8, // 五稜郭公園前付近
-        progress: 0.5,
-        vehicle: HAKODATE_FLEET[2], // 9603 らっくる号
-        delaySeconds: 0
-      },
-      {
-        tripId: 'TRIP_5_DN_02',
-        routeId: '5',
-        directionId: 1,
-        stopsList: [...ROUTE_5_STOPS],
-        currentIndex: 18, // 魚市場通付近
-        progress: 0.1,
-        vehicle: HAKODATE_FLEET[7], // 719
-        delaySeconds: 180
-      },
-      // 5系統: 湯の川行き (directionId: 0)
-      {
-        tripId: 'TRIP_5_UP_01',
-        routeId: '5',
-        directionId: 0,
-        stopsList: [...ROUTE_5_STOPS].reverse(),
-        currentIndex: 2, // 大町付近から湯の川へ
-        progress: 0.6,
-        vehicle: HAKODATE_FLEET[3], // 9604 らっくる号
-        delaySeconds: 0
-      },
-      {
-        tripId: 'TRIP_5_UP_02',
-        routeId: '5',
-        directionId: 0,
-        stopsList: [...ROUTE_5_STOPS].reverse(),
-        currentIndex: 14, // 昭和橋〜堀川町
-        progress: 0.4,
-        vehicle: HAKODATE_FLEET[6], // 8010
-        delaySeconds: 60
-      }
-    ];
-  }
-
-  /**
-   * シミュレーションの定期更新ループを開始 (デフォルト3秒ごと)
-   */
-  public startSimulation(intervalMs: number = 3000) {
-    if (this.isSimulationRunning) return;
-    this.isSimulationRunning = true;
+    // 初回即時フェッチを実行
+    if (this.apiConfig.odptApiKey) {
+      this.fetchOdptRealtimeFeed();
+    }
 
     this.timerId = setInterval(() => {
-      this.stepSimulation();
-      const feed = this.generateGtfsRtFeed();
-      this.notifySubscribers(feed);
+      if (this.apiConfig.odptApiKey) {
+        this.fetchOdptRealtimeFeed();
+      }
     }, intervalMs);
   }
 
-  public stopSimulation() {
+  public stopPolling() {
     if (this.timerId) {
       clearInterval(this.timerId);
       this.timerId = null;
     }
-    this.isSimulationRunning = false;
+    this.isPollingRunning = false;
+  }
+
+  /**
+   * 最新のGTFS-Realtimeフィードを取得（未取得時は空フィードを返却）
+   */
+  public getLatestFeed(): GtfsRtFeedMessage {
+    if (this.latestRealFeed) {
+      return this.latestRealFeed;
+    }
+    return {
+      header: {
+        gtfsRealtimeVersion: '2.0',
+        incrementality: 'FULL_DATASET',
+        timestamp: Math.floor(Date.now() / 1000)
+      },
+      entity: []
+    };
   }
 
   /**
@@ -188,10 +81,9 @@ class GtfsRealtimeService {
     }
 
     try {
-      // プロキシ経由、または直接URL
-      const isLocal = typeof window !== 'undefined' && window.location.hostname === 'localhost';
-      const baseUrl = isLocal ? '/api-odpt' : 'https://api-public.odpt.org';
-      
+      // 開発サーバー時のみViteプロキシ経由、本番ビルド/Android APKではODPTへ直接アクセス
+      const baseUrl = import.meta.env.DEV ? '/api-odpt' : 'https://api-public.odpt.org';
+
       const vehicleUrl = `${baseUrl}/api/v4/gtfs/realtime/odpt_HakodateCity_Alllines_vehicle?acl:consumerKey=${encodeURIComponent(key)}`;
       const tripUpdateUrl = `${baseUrl}/api/v4/gtfs/realtime/odpt_HakodateCity_Alllines_trip_update?acl:consumerKey=${encodeURIComponent(key)}`;
 
@@ -212,8 +104,140 @@ class GtfsRealtimeService {
       const decodedVehicles = GtfsRealtimeBindings.transit_realtime.FeedMessage.decode(new Uint8Array(bufVehicles));
       const decodedTrips = GtfsRealtimeBindings.transit_realtime.FeedMessage.decode(new Uint8Array(bufTrips));
 
-      // デコード結果をパース
       const entities: GtfsRtFeedMessage['entity'] = [];
+      const nowUnix = Math.floor(Date.now() / 1000);
+
+      // 緯度・経度から最寄り駅および隣接区間を算出するヘルパー
+      const stationMap = new Map(HAKODATE_STATIONS.map(s => [s.id, s]));
+      const cosLat = Math.cos(41.77 * Math.PI / 180);
+      const calcDistanceMeters = (lat1: number, lng1: number, lat2: number, lng2: number): number => {
+        const dy = (lat1 - lat2) * 111320;
+        const dx = (lng1 - lng2) * 111320 * cosLat;
+        return Math.sqrt(dx * dx + dy * dy);
+      };
+
+      const findNearestStopId = (lat: number, lng: number, routeId: TramRouteId): string => {
+        const validStops = routeId === '2' ? ROUTE_2_STOPS : ROUTE_5_STOPS;
+        let minDist = Infinity;
+        let nearestId = validStops[0];
+        for (const sid of validStops) {
+          const st = stationMap.get(sid);
+          if (!st) continue;
+          const dist = calcDistanceMeters(lat, lng, st.lat, st.lng);
+          if (dist < minDist) {
+            minDist = dist;
+            nearestId = st.id;
+          }
+        }
+        return nearestId;
+      };
+
+      const resolveVehicleSegment = (
+        lat: number,
+        lng: number,
+        routeId: TramRouteId,
+        directionId: 0 | 1,
+        rawStatus?: number,
+        speed?: number
+      ): {
+        currentStatus: VehicleStopStatus;
+        stopId: string;
+        fromStopId: string;
+        toStopId?: string;
+        segmentProgress: number;
+      } => {
+        const validStops = routeId === '2' ? ROUTE_2_STOPS : ROUTE_5_STOPS;
+        let minStationDist = Infinity;
+        let nearestStopId = validStops[0];
+        for (const sid of validStops) {
+          const st = stationMap.get(sid);
+          if (!st) continue;
+          const dist = calcDistanceMeters(lat, lng, st.lat, st.lng);
+          if (dist < minStationDist) {
+            minStationDist = dist;
+            nearestStopId = st.id;
+          }
+        }
+
+        // 停車中判定: 明示的にSTOPPED_AT、または駅45m以内かつ低速/速度未設定
+        const isStoppedSpeed = speed === undefined || speed === null || speed <= 1.5;
+        if (rawStatus === VehicleStopStatus.STOPPED_AT || (minStationDist <= 45 && isStoppedSpeed)) {
+          return {
+            currentStatus: VehicleStopStatus.STOPPED_AT,
+            stopId: nearestStopId,
+            fromStopId: nearestStopId,
+            toStopId: undefined,
+            segmentProgress: 0
+          };
+        }
+
+        // 隣接区間への線分射影で最も近い駅間を特定
+        let bestSegmentDist = Infinity;
+        let bestA = validStops[0];
+        let bestB = validStops[1];
+        let bestT = 0;
+
+        for (let i = 0; i < validStops.length - 1; i++) {
+          const stA = stationMap.get(validStops[i]);
+          const stB = stationMap.get(validStops[i + 1]);
+          if (!stA || !stB) continue;
+
+          const ax = stA.lng * 111320 * cosLat;
+          const ay = stA.lat * 111320;
+          const bx = stB.lng * 111320 * cosLat;
+          const by = stB.lat * 111320;
+          const px = lng * 111320 * cosLat;
+          const py = lat * 111320;
+
+          const abx = bx - ax;
+          const aby = by - ay;
+          const abLenSq = abx * abx + aby * aby;
+          let t = 0;
+          if (abLenSq > 0) {
+            t = ((px - ax) * abx + (py - ay) * aby) / abLenSq;
+            t = Math.max(0, Math.min(1, t));
+          }
+
+          const projX = ax + t * abx;
+          const projY = ay + t * aby;
+          const dist = Math.sqrt((px - projX) * (px - projX) + (py - projY) * (py - projY));
+
+          if (dist < bestSegmentDist) {
+            bestSegmentDist = dist;
+            bestA = stA.id;
+            bestB = stB.id;
+            bestT = t;
+          }
+        }
+
+        // 進行方向に応じて fromStopId と toStopId を決定
+        const fromStopId = directionId === 1 ? bestA : bestB;
+        const toStopId = directionId === 1 ? bestB : bestA;
+        const segmentProgress = directionId === 1 ? bestT : 1 - bestT;
+        const currentStatus =
+          segmentProgress >= 0.85 ? VehicleStopStatus.INCOMING_AT : VehicleStopStatus.IN_TRANSIT_TO;
+
+        return {
+          currentStatus,
+          stopId: fromStopId,
+          fromStopId,
+          toStopId,
+          segmentProgress: Number(segmentProgress.toFixed(2))
+        };
+      };
+
+      // TripUpdate から tripId ごとの遅延秒数をマップ化
+      const tripDelayMap = new Map<string, number>();
+      if (decodedTrips && decodedTrips.entity) {
+        decodedTrips.entity.forEach((e: any) => {
+          const tu = e.tripUpdate;
+          if (tu?.trip?.tripId) {
+            const firstStu = tu.stopTimeUpdate?.[0];
+            const delay = firstStu?.arrival?.delay ?? firstStu?.departure?.delay ?? 0;
+            tripDelayMap.set(tu.trip.tripId, delay);
+          }
+        });
+      }
 
       if (decodedVehicles && decodedVehicles.entity) {
         decodedVehicles.entity.forEach((e: any) => {
@@ -221,79 +245,132 @@ class GtfsRealtimeService {
             const vp = e.vehicle;
             const trip = vp.trip;
             const pos = vp.position;
+            const tripId: string = trip?.tripId || '';
+
+            // routeId の判定 (例: "平日_10時54分_系統2-1-1" -> '2')
+            let routeId: TramRouteId = '5';
+            if (trip?.routeId === '2' || tripId.includes('系統2')) {
+              routeId = '2';
+            } else if (trip?.routeId === '5' || tripId.includes('系統5')) {
+              routeId = '5';
+            }
+
+            const hasPosition = pos?.latitude !== undefined && pos?.longitude !== undefined;
+            const lat = pos?.latitude || 41.77;
+            const lng = pos?.longitude || 140.73;
+            const initialStopId =
+              vp.stopId ||
+              (hasPosition
+                ? findNearestStopId(lat, lng, routeId)
+                : routeId === '2'
+                ? ROUTE_2_STOPS[0]
+                : ROUTE_5_STOPS[0]);
+
+            // directionId の判定 (0: 湯の川行き, 1: 谷地頭/どつく前行き)
+            const stopsList = routeId === '2' ? ROUTE_2_STOPS : ROUTE_5_STOPS;
+            const stopIdx = stopsList.indexOf(initialStopId);
+            const seq = vp.currentStopSequence || 0;
+            let directionId: 0 | 1 = 0;
+            if (tripId.endsWith('-1')) {
+              directionId = 1;
+            } else if (tripId.endsWith('-3') || tripId.endsWith('-5')) {
+              directionId = 0;
+            } else if (trip?.directionId === 0 || trip?.directionId === 1) {
+              directionId = trip.directionId as 0 | 1;
+            } else if (stopIdx >= 0 && seq > 0) {
+              const distDown = Math.abs((stopIdx + 1) - seq);
+              const distUp = Math.abs((stopsList.length - stopIdx) - seq);
+              directionId = distDown <= distUp ? 1 : 0;
+            }
+
+            // 座標がある場合は駅間・停車中を精密判定、欠損時は既存のstopIdとcurrentStatusをフォールバック使用
+            const resolved = hasPosition
+              ? resolveVehicleSegment(lat, lng, routeId, directionId, vp.currentStatus, pos?.speed)
+              : {
+                  currentStatus: (vp.currentStatus ?? VehicleStopStatus.IN_TRANSIT_TO) as VehicleStopStatus,
+                  stopId: initialStopId,
+                  fromStopId: initialStopId,
+                  toStopId: undefined,
+                  segmentProgress: 0
+                };
+            const stopId = resolved.stopId;
+
+            const vehicleId = vp.vehicle?.id || '';
+            const vehicleInfo: TramVehicleInfo = {
+              id: vehicleId,
+              label: vehicleId ? `${vehicleId}号` : (vp.vehicle?.label || '車両'),
+              isLowFloor: vehicleId.startsWith('96'),
+              modelName: vehicleId.startsWith('96') ? '9600形 らっくる号' : '函館市電車両'
+            };
 
             entities.push({
-              id: e.id || `veh_${vp.vehicle?.id || Math.random()}`,
+              id: e.id || `veh_${vehicleId || Math.random()}`,
               vehicle: {
                 trip: {
-                  tripId: trip?.tripId || '',
-                  routeId: (trip?.routeId === '2' ? '2' : '5') as TramRouteId,
-                  directionId: (trip?.directionId === 1 ? 1 : 0) as 0 | 1,
+                  tripId,
+                  routeId,
+                  directionId,
                   startTime: trip?.startTime || '',
                   startDate: trip?.startDate || ''
                 },
                 position: {
-                  latitude: pos?.latitude || 41.77,
-                  longitude: pos?.longitude || 140.73,
+                  latitude: lat,
+                  longitude: lng,
                   bearing: pos?.bearing,
                   speed: pos?.speed
                 },
-                currentStopSequence: vp.currentStopSequence || 0,
-                currentStatus: (vp.currentStatus ?? VehicleStopStatus.IN_TRANSIT_TO) as VehicleStopStatus,
-                timestamp: Number(vp.timestamp || Date.now() / 1000),
-                stopId: vp.stopId || '',
-                vehicle: {
-                  id: vp.vehicle?.id || '',
-                  label: vp.vehicle?.label || `${vp.vehicle?.id || '車両'}号`,
-                  isLowFloor: (vp.vehicle?.id || '').startsWith('96'),
-                  modelName: (vp.vehicle?.id || '').startsWith('96') ? '9600形 らっくる号' : '函館市電車両'
+                currentStopSequence: seq,
+                currentStatus: resolved.currentStatus,
+                timestamp: Number(vp.timestamp || nowUnix),
+                stopId,
+                fromStopId: resolved.fromStopId,
+                toStopId: resolved.toStopId,
+                segmentProgress: resolved.segmentProgress,
+                vehicle: vehicleInfo
+              }
+            });
+
+            // 現在位置から進行方向の各駅への到着予測 (TripUpdate) を生成
+            if (stopIdx >= 0) {
+              const delaySec = tripDelayMap.get(tripId) || 0;
+              const stopTimeUpdates: GtfsRtTripUpdate['stopTimeUpdates'] = [];
+              const step = directionId === 1 ? 1 : -1;
+              let hops = 0;
+
+              for (let i = stopIdx; i >= 0 && i < stopsList.length; i += step) {
+                const estArrival = nowUnix + hops * 120 + delaySec;
+                stopTimeUpdates.push({
+                  stopSequence: hops + 1,
+                  stopId: stopsList[i],
+                  arrival: {
+                    delay: delaySec,
+                    time: estArrival
+                  },
+                  departure: {
+                    delay: delaySec,
+                    time: estArrival + 15
+                  }
+                });
+                hops++;
+              }
+
+              entities.push({
+                id: `trip_${tripId}`,
+                tripUpdate: {
+                  trip: {
+                    tripId,
+                    routeId,
+                    directionId,
+                    startTime: trip?.startTime || '',
+                    startDate: trip?.startDate || ''
+                  },
+                  vehicle: vehicleInfo,
+                  stopTimeUpdates,
+                  timestamp: nowUnix,
+                  delay: delaySec
                 }
-              }
-            });
-          }
-        });
-      }
-
-      if (decodedTrips && decodedTrips.entity) {
-        decodedTrips.entity.forEach((e: any) => {
-          if (e.tripUpdate) {
-            const tu = e.tripUpdate;
-            const trip = tu.trip;
-
-            const stopTimeUpdates = (tu.stopTimeUpdate || []).map((stu: any) => ({
-              stopSequence: stu.stopSequence || 0,
-              stopId: stu.stopId || '',
-              arrival: stu.arrival ? {
-                delay: stu.arrival.delay || 0,
-                time: Number(stu.arrival.time || 0)
-              } : undefined,
-              departure: stu.departure ? {
-                delay: stu.departure.delay || 0,
-                time: Number(stu.departure.time || 0)
-              } : undefined
-            }));
-
-            entities.push({
-              id: e.id || `trip_${trip?.tripId || Math.random()}`,
-              tripUpdate: {
-                trip: {
-                  tripId: trip?.tripId || '',
-                  routeId: (trip?.routeId === '2' ? '2' : '5') as TramRouteId,
-                  directionId: (trip?.directionId === 1 ? 1 : 0) as 0 | 1,
-                  startTime: trip?.startTime || '',
-                  startDate: trip?.startDate || ''
-                },
-                stopTimeUpdates,
-                vehicle: {
-                  id: tu.vehicle?.id || '',
-                  label: tu.vehicle?.label || '',
-                  isLowFloor: false,
-                  modelName: '函館市電'
-                },
-                timestamp: Number(tu.timestamp || Date.now() / 1000),
-                delay: tu.delay || 0
-              }
-            });
+              });
+            }
           }
         });
       }
@@ -309,7 +386,6 @@ class GtfsRealtimeService {
 
       this.latestRealFeed = realFeed;
       this.apiConfig.isLiveConnected = true;
-      this.apiConfig.useMock = false;
       this.apiConfig.lastLiveFetchError = '';
 
       // 購読者に通知
@@ -317,7 +393,7 @@ class GtfsRealtimeService {
 
       return {
         success: true,
-        message: `ODPTから本物のリアルタイムデータを取得しました (${entities.length}件の運行エンティティ)`
+        message: `ODPTからリアルタイムデータを取得しました (${entities.length}件の運行エンティティ)`
       };
     } catch (err: any) {
       console.error('ODPT fetch failed:', err);
@@ -328,171 +404,25 @@ class GtfsRealtimeService {
   }
 
   /**
-   * シミュレーションを1ステップ進める（車両の進行と位置更新）
-   */
-  public stepSimulation() {
-    this.vehicles.forEach(v => {
-      // 進行度を少し進める
-      v.progress += 0.08 + Math.random() * 0.04;
-
-      // 1.0を超えたら次の停留場へ移動
-      if (v.progress >= 1.0) {
-        v.progress = 0;
-        v.currentIndex++;
-
-        // 終点に達したら折り返す
-        if (v.currentIndex >= v.stopsList.length - 1) {
-          v.currentIndex = 0;
-          v.directionId = v.directionId === 0 ? 1 : 0;
-          v.stopsList = v.stopsList.slice().reverse();
-          // トリップID更新
-          v.tripId = `TRIP_${v.routeId}_${v.directionId === 0 ? 'UP' : 'DN'}_${Date.now().toString().slice(-4)}`;
-        }
-
-        // ランダムな遅延変動（-30秒〜+60秒）
-        const delayDelta = (Math.random() - 0.4) * 40;
-        v.delaySeconds = Math.max(0, Math.min(600, Math.round(v.delaySeconds + delayDelta)));
-      }
-    });
-  }
-
-  /**
-   * 現在の状態からGTFS-Realtime形式のFeedMessageオブジェクトを生成
-   */
-  public generateGtfsRtFeed(): GtfsRtFeedMessage {
-    // 本番データモードかつデータがある場合は本番フィードを返却
-    if (!this.apiConfig.useMock && this.latestRealFeed) {
-      return this.latestRealFeed;
-    }
-
-    const nowUnix = Math.floor(Date.now() / 1000);
-    const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-    const stationMap = new Map(HAKODATE_STATIONS.map(s => [s.id, s]));
-
-    const entities: GtfsRtFeedMessage['entity'] = [];
-
-    this.vehicles.forEach(v => {
-      const currentStopId = v.stopsList[v.currentIndex];
-      const nextStopId = v.stopsList[Math.min(v.currentIndex + 1, v.stopsList.length - 1)];
-
-      const currentStop = stationMap.get(currentStopId);
-      const nextStop = stationMap.get(nextStopId);
-
-      // 車両位置の線形補間計算
-      let lat = currentStop ? currentStop.lat : 41.77;
-      let lng = currentStop ? currentStop.lng : 140.73;
-
-      if (currentStop && nextStop && v.progress > 0) {
-        lat = currentStop.lat + (nextStop.lat - currentStop.lat) * v.progress;
-        lng = currentStop.lng + (nextStop.lng - currentStop.lng) * v.progress;
-      }
-
-      // 車両の走行状態判定
-      let currentStatus = VehicleStopStatus.IN_TRANSIT_TO;
-      if (v.progress < 0.2) {
-        currentStatus = VehicleStopStatus.STOPPED_AT;
-      } else if (v.progress > 0.85) {
-        currentStatus = VehicleStopStatus.INCOMING_AT;
-      }
-
-      // 1. VehiclePosition エンティティ
-      const vehiclePosition: GtfsRtVehiclePosition = {
-        trip: {
-          tripId: v.tripId,
-          routeId: v.routeId,
-          directionId: v.directionId,
-          startTime: '08:00:00',
-          startDate: dateStr
-        },
-        position: {
-          latitude: Number(lat.toFixed(6)),
-          longitude: Number(lng.toFixed(6)),
-          bearing: 0,
-          speed: currentStatus === VehicleStopStatus.STOPPED_AT ? 0 : 25
-        },
-        currentStopSequence: v.currentIndex + 1,
-        currentStatus,
-        timestamp: nowUnix,
-        stopId: currentStopId,
-        vehicle: v.vehicle
-      };
-
-      // 2. TripUpdate エンティティ
-      // 以降の停留場における予測時刻を計算（標準1駅間約2分=120秒で試算）
-      const stopTimeUpdates: GtfsRtTripUpdate['stopTimeUpdates'] = [];
-      let accumulatedTime = nowUnix;
-
-      // 現在駅の残存時間
-      if (v.progress < 0.2) {
-        accumulatedTime += 20; // 停車中残時間
-      } else {
-        accumulatedTime += Math.round((1.0 - v.progress) * 120);
-      }
-
-      for (let i = v.currentIndex + 1; i < v.stopsList.length; i++) {
-        const sid = v.stopsList[i];
-        stopTimeUpdates.push({
-          stopSequence: i + 1,
-          stopId: sid,
-          arrival: {
-            delay: v.delaySeconds,
-            time: accumulatedTime + v.delaySeconds
-          },
-          departure: {
-            delay: v.delaySeconds,
-            time: accumulatedTime + v.delaySeconds + 20
-          }
-        });
-        accumulatedTime += 120; // 1駅あたり約2分加算
-      }
-
-      const tripUpdate: GtfsRtTripUpdate = {
-        trip: {
-          tripId: v.tripId,
-          routeId: v.routeId,
-          directionId: v.directionId,
-          startTime: '08:00:00',
-          startDate: dateStr
-        },
-        stopTimeUpdates,
-        vehicle: v.vehicle,
-        timestamp: nowUnix,
-        delay: v.delaySeconds
-      };
-
-      entities.push({
-        id: `vehicle_${v.vehicle.id}`,
-        vehicle: vehiclePosition
-      });
-
-      entities.push({
-        id: `trip_${v.tripId}`,
-        tripUpdate
-      });
-    });
-
-    return {
-      header: {
-        gtfsRealtimeVersion: '2.0',
-        incrementality: 'FULL_DATASET',
-        timestamp: nowUnix
-      },
-      entity: entities
-    };
-  }
-
-  /**
    * 指定した停留場に接近している電車の一覧を取得
    * @param stationId 停留場ID (例: 'DY17' 函館駅前)
    * @param bound 行き先方面 ('yunokawa' | 'yachigashira' | 'dokku')
    */
   public getApproachingTrams(stationId: string, bound: 'yunokawa' | 'yachigashira' | 'dokku'): ApproachingTramItem[] {
-    const feed = this.generateGtfsRtFeed();
+    const feed = this.getLatestFeed();
     const stationMap = new Map(HAKODATE_STATIONS.map(s => [s.id, s]));
     const nowUnix = Math.floor(Date.now() / 1000);
 
     const targetDirectionId = bound === 'yunokawa' ? 0 : 1;
     const targetRouteId = bound === 'yachigashira' ? '2' : bound === 'dokku' ? '5' : null;
+
+    // tripId -> VehiclePosition のマップを作成
+    const vehicleByTrip = new Map<string, GtfsRtVehiclePosition>();
+    feed.entity.forEach(ent => {
+      if (ent.vehicle?.trip?.tripId) {
+        vehicleByTrip.set(ent.vehicle.trip.tripId, ent.vehicle);
+      }
+    });
 
     const results: ApproachingTramItem[] = [];
 
@@ -518,30 +448,38 @@ class GtfsRealtimeService {
         destination = tu.trip.routeId === '2' ? '谷地頭' : '函館どつく前';
       }
 
-      // 現在地の駅名表示
-      const simVehicle = this.vehicles.find(v => v.tripId === tu.trip.tripId);
+      // 車両位置情報から現在地・接近ステータスを算出
+      const vp = vehicleByTrip.get(tu.trip.tripId);
       let currentStopName = '走行中';
       let isApproaching = false;
-      let statusText = '';
+      let statusText = `あと約${diffMinutes}分`;
 
-      if (simVehicle) {
-        const curStop = stationMap.get(simVehicle.stopsList[simVehicle.currentIndex]);
-        const stopIndexInList = simVehicle.stopsList.indexOf(stationId);
-        const stopsAway = stopIndexInList >= 0 ? stopIndexInList - simVehicle.currentIndex : -1;
+      if (vp) {
+        const baseStops = tu.trip.routeId === '2' ? ROUTE_2_STOPS : ROUTE_5_STOPS;
+        const orderedStops = tu.trip.directionId === 1 ? baseStops : [...baseStops].reverse();
+        const curStopId = vp.fromStopId || vp.stopId;
+        const curStop = stationMap.get(curStopId);
+        const curIdx = orderedStops.indexOf(curStopId);
+        const targetIdx = orderedStops.indexOf(stationId);
+        const stopsAway = curIdx >= 0 && targetIdx >= 0 ? targetIdx - curIdx : -1;
 
         if (stopsAway === 0) {
           currentStopName = `${curStop?.name || ''} 停車中`;
           statusText = 'まもなく到着 / 当駅停車中';
           isApproaching = true;
         } else if (stopsAway === 1) {
-          currentStopName = `${curStop?.name || ''} 発車`;
-          statusText = 'まもなく到着 (前駅出発)';
+          if (vp.currentStatus === VehicleStopStatus.STOPPED_AT) {
+            currentStopName = `${curStop?.name || ''} 停車中`;
+            statusText = 'まもなく到着 (1駅前)';
+          } else {
+            const nextName = vp.toStopId ? stationMap.get(vp.toStopId)?.name : '';
+            currentStopName = nextName ? `${curStop?.name || ''} → ${nextName}` : `${curStop?.name || ''} 発車`;
+            statusText = 'まもなく到着 (前駅出発)';
+          }
           isApproaching = true;
         } else if (stopsAway > 1) {
           currentStopName = `${curStop?.name || ''} 付近`;
           statusText = `あと約${diffMinutes}分 (${stopsAway}駅前)`;
-        } else {
-          statusText = `あと約${diffMinutes}分`;
         }
       }
 
@@ -558,7 +496,7 @@ class GtfsRealtimeService {
         estimatedArrivalFormatted: `${hours}:${minutes}`,
         delayMinutes: Math.round((stopUpdate.arrival.delay || 0) / 60),
         currentStopName,
-        statusText: statusText || `あと${diffMinutes}分`,
+        statusText,
         isApproaching
       });
     });
@@ -572,7 +510,7 @@ class GtfsRealtimeService {
    * 現在走っている全車両のGTFS-RT位置情報を取得
    */
   public getAllVehicles(): GtfsRtVehiclePosition[] {
-    const feed = this.generateGtfsRtFeed();
+    const feed = this.getLatestFeed();
     const positions: GtfsRtVehiclePosition[] = [];
     feed.entity.forEach(ent => {
       if (ent.vehicle) {

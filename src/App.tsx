@@ -28,10 +28,9 @@ export const App: React.FC = () => {
   // 全車両位置
   const [vehicles, setVehicles] = useState<GtfsRtVehiclePosition[]>([]);
   // 現在のGTFSフィード
-  const [feed, setFeed] = useState<GtfsRtFeedMessage>(gtfsRealtimeService.generateGtfsRtFeed());
+  const [feed, setFeed] = useState<GtfsRtFeedMessage>(gtfsRealtimeService.getLatestFeed());
 
   const [lastUpdated, setLastUpdated] = useState<Date>(new Date());
-  const [isSimulating, setIsSimulating] = useState<boolean>(true);
 
   // モーダル表示状態
   const [isStationPickerOpen, setIsStationPickerOpen] = useState<boolean>(false);
@@ -40,13 +39,18 @@ export const App: React.FC = () => {
   // アクティブタブ ('board' | 'map' | 'schedule')
   const [activeTab, setActiveTab] = useState<'board' | 'map' | 'schedule'>('board');
 
-  // データ更新関数
-  const refreshData = () => {
-    const nextFeed = gtfsRealtimeService.generateGtfsRtFeed();
-    setFeed(nextFeed);
+  // サービスから最新stateを反映
+  const syncFromService = () => {
+    setFeed(gtfsRealtimeService.getLatestFeed());
     setApproachingTrams(gtfsRealtimeService.getApproachingTrams(selectedStation.id, bound));
     setVehicles(gtfsRealtimeService.getAllVehicles());
     setLastUpdated(new Date());
+  };
+
+  // 手動更新（ODPTへ再取得）
+  const refreshData = async () => {
+    await gtfsRealtimeService.fetchOdptRealtimeFeed();
+    syncFromService();
   };
 
   // お気に入りから選択時（駅＋行き先を同時反映）
@@ -55,10 +59,17 @@ export const App: React.FC = () => {
     setBound(selectedBound);
   };
 
-  // 初期化とリアルタイム購読
+  // 初回マウント時にODPTポーリングを開始（30秒間隔）
   useEffect(() => {
-    gtfsRealtimeService.startSimulation(3000);
-    refreshData();
+    gtfsRealtimeService.startPolling(30000);
+    return () => {
+      gtfsRealtimeService.stopPolling();
+    };
+  }, []);
+
+  // リアルタイム購読と駅・方面変更時の再計算
+  useEffect(() => {
+    syncFromService();
 
     const unsubscribe = gtfsRealtimeService.subscribe((newFeed) => {
       setFeed(newFeed);
@@ -69,20 +80,8 @@ export const App: React.FC = () => {
 
     return () => {
       unsubscribe();
-      gtfsRealtimeService.stopSimulation();
     };
   }, [selectedStation.id, bound]);
-
-  // シミュレーションの一時停止/再開
-  const handleToggleSimulation = () => {
-    if (isSimulating) {
-      gtfsRealtimeService.stopSimulation();
-      setIsSimulating(false);
-    } else {
-      gtfsRealtimeService.startSimulation(3000);
-      setIsSimulating(true);
-    }
-  };
 
   const boundConfig = BOUND_CONFIG[bound] || BOUND_CONFIG.yunokawa;
 
@@ -91,7 +90,7 @@ export const App: React.FC = () => {
       {/* アプリヘッダー */}
       <Header
         lastUpdated={lastUpdated}
-        isSimulating={isSimulating}
+        isLiveConnected={gtfsRealtimeService.apiConfig.isLiveConnected}
         onRefresh={refreshData}
         onOpenSettings={() => setIsSettingsOpen(true)}
       />
@@ -195,7 +194,7 @@ export const App: React.FC = () => {
       </main>
 
       {/* モバイルボトムナビゲーション */}
-      <nav className="fixed bottom-0 left-0 right-0 max-w-md mx-auto bg-white/95 backdrop-blur border-t border-slate-200 flex items-center justify-around py-2 z-40 pb-env(safe-area-inset-bottom)">
+      <nav className="fixed bottom-0 left-0 right-0 max-w-md mx-auto bg-white/95 backdrop-blur border-t border-slate-200 flex items-center justify-around py-2 z-40 pb-[env(safe-area-inset-bottom)]">
         <button
           onClick={() => setActiveTab('board')}
           className={`flex flex-col items-center gap-0.5 text-xs font-bold transition-colors ${
@@ -257,9 +256,7 @@ export const App: React.FC = () => {
         isOpen={isSettingsOpen}
         onClose={() => setIsSettingsOpen(false)}
         feed={feed}
-        isSimulating={isSimulating}
-        onToggleSimulation={handleToggleSimulation}
-        onRefreshData={refreshData}
+        onRefreshData={syncFromService}
       />
     </div>
   );

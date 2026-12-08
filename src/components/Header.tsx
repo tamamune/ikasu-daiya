@@ -3,14 +3,14 @@ import { RefreshCw, Settings } from 'lucide-react';
 
 interface HeaderProps {
   lastUpdated: Date;
-  isSimulating: boolean;
+  isLiveConnected: boolean;
   onRefresh: () => void;
   onOpenSettings: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
   lastUpdated,
-  isSimulating,
+  isLiveConnected,
   onRefresh,
   onOpenSettings
 }) => {
@@ -21,7 +21,7 @@ export const Header: React.FC<HeaderProps> = ({
   });
 
   return (
-    <header className="sticky top-0 z-30 bg-gradient-to-r from-blue-900 to-indigo-900 text-white shadow-md pt-env(safe-area-inset-top)">
+    <header className="sticky top-0 z-30 bg-gradient-to-r from-blue-900 to-indigo-900 text-white shadow-md pt-[env(safe-area-inset-top)]">
       <div className="max-w-md mx-auto px-4 py-3 flex items-center justify-between">
         <div className="flex items-center space-x-2.5">
           <div className="bg-amber-400 text-blue-950 font-black text-xs px-2 py-0.5 rounded shadow-sm">
@@ -34,8 +34,8 @@ export const Header: React.FC<HeaderProps> = ({
             <div className="flex items-center gap-1.5 text-xs text-blue-200">
               <span className="flex items-center gap-1">
                 <span className="relative flex h-2 w-2">
-                  <span className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${isSimulating ? 'bg-emerald-400' : 'bg-amber-400'}`}></span>
-                  <span className={`relative inline-flex rounded-full h-2 w-2 ${isSimulating ? 'bg-emerald-500' : 'bg-amber-500'}`}></span>
+                  <span className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${isLiveConnected ? 'bg-emerald-400' : 'bg-amber-400'}`}></span>
+                  <span className={`relative inline-flex rounded-full h-2 w-2 ${isLiveConnected ? 'bg-emerald-500' : 'bg-amber-500'}`}></span>
                 </span>
                 <span className="text-[10px] text-emerald-300 font-medium">GTFS-RT LIVE</span>
               </span>
